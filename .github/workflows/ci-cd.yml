@@ -1,0 +1,97 @@
+# CI/CD gratuito com GitHub Actions
+#  CI  (todo push / pull request): testes -> build da imagem -> teste de fumaça do ambiente completo
+#  CD  (push na main): publica a imagem no GitHub Container Registry (gratuito)
+#       e, se os segredos da OCI existirem, faz o rolling update no cluster OKE.
+name: ci-cd
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGEM: ghcr.io/${{ github.repository_owner }}/ead-ies
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r app/requirements.txt pytest
+      - run: pytest -q app/tests
+
+  integracao:
+    needs: testes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Valida o docker-compose
+        run: docker compose config -q
+      - name: Sobe o ambiente completo (3 réplicas)
+        run: |
+          docker compose up -d --build --scale app=3 lb app
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:8080/health && break
+            echo "aguardando ambiente ($i)..."; sleep 5
+          done
+      - name: Teste de fumaça (balanceamento, cache e replicação)
+        run: |
+          set -e
+          for i in $(seq 1 12); do curl -s -D - -o /dev/null http://localhost:8080/ | grep -i x-instancia; done | sort | uniq -c
+          [ "$(for i in $(seq 1 12); do curl -s -D - -o /dev/null http://localhost:8080/ | grep -i x-instancia; done | sort -u | wc -l)" -ge 2 ]
+          curl -sf http://localhost:8080/cursos | grep -q '"cache":"MISS"\|"cache":"HIT"'
+          curl -sf -X POST -H 'Content-Type: application/json' -d '{"aluno":"ci"}' http://localhost:8080/matricula
+          sleep 3
+          curl -sf http://localhost:8080/replicacao | tee /dev/stderr | grep -q '"sincronizado":true'
+      - name: Logs em caso de falha
+        if: failure()
+        run: docker compose logs --tail=80
+      - run: docker compose down -v
+        if: always()
+
+  publicar:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: integracao
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ./app
+          push: true
+          tags: |
+            ${{ env.IMAGEM }}:${{ github.sha }}
+            ${{ env.IMAGEM }}:latest
+
+  implantar-oke:
+    # Só roda quando a IES configurar o segredo KUBECONFIG_OKE no repositório.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: publicar
+    runs-on: ubuntu-latest
+    environment: producao     # exige aprovação manual no GitHub
+    env:
+      KUBECONFIG_OKE: ${{ secrets.KUBECONFIG_OKE }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rolling update no OKE
+        if: env.KUBECONFIG_OKE != ''
+        run: |
+          echo "$KUBECONFIG_OKE" > kubeconfig
+          export KUBECONFIG=$PWD/kubeconfig
+          kubectl apply -f k8s/
+          kubectl -n ead set image deployment/ead-web app=${{ env.IMAGEM }}:${{ github.sha }}
+          kubectl -n ead rollout status deployment/ead-web --timeout=300s
+      - name: Sem cluster configurado
+        if: env.KUBECONFIG_OKE == ''
+        run: echo "KUBECONFIG_OKE não definido - etapa de implantação ignorada (imagem já publicada no GHCR)."

@@ -1,0 +1,48 @@
+[
+  {
+    "name": "quente-para-infrequent-30d",
+    "action": "INFREQUENT_ACCESS",
+    "timeAmount": 30,
+    "timeUnit": "DAYS",
+    "isEnabled": true,
+    "target": "objects",
+    "objectNameFilter": {
+      "inclusionPrefixes": [
+        "mysql/",
+        "vm/",
+        "ad/"
+      ]
+    }
+  },
+  {
+    "name": "infrequent-para-archive-90d",
+    "action": "ARCHIVE",
+    "timeAmount": 90,
+    "timeUnit": "DAYS",
+    "isEnabled": true,
+    "target": "objects",
+    "objectNameFilter": {
+      "inclusionPrefixes": [
+        "mysql/",
+        "vm/",
+        "ad/"
+      ]
+    }
+  },
+  {
+    "name": "excluir-apos-5-anos",
+    "action": "DELETE",
+    "timeAmount": 1825,
+    "timeUnit": "DAYS",
+    "isEnabled": true,
+    "target": "objects"
+  },
+  {
+    "name": "limpar-uploads-incompletos-7d",
+    "action": "ABORT",
+    "timeAmount": 7,
+    "timeUnit": "DAYS",
+    "isEnabled": true,
+    "target": "multipart-uploads"
+  }
+]

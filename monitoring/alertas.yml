@@ -1,0 +1,45 @@
+groups:
+  - name: infraestrutura
+    rules:
+      - alert: ReplicaAppForaDoAr
+        expr: up{job="app"} == 0
+        for: 10s
+        labels: { severidade: critica }
+        annotations:
+          resumo: "Réplica {{ $labels.instance }} da aplicação não responde"
+
+      - alert: MenosDeDuasReplicas
+        expr: count(up{job="app"} == 1) < 2
+        for: 15s
+        labels: { severidade: critica }
+        annotations:
+          resumo: "Alta disponibilidade comprometida: menos de 2 réplicas ativas"
+
+      - alert: LatenciaAlta
+        expr: histogram_quantile(0.95, sum(rate(app_request_seconds_bucket[1m])) by (le)) > 0.5
+        for: 30s
+        labels: { severidade: aviso }
+        annotations:
+          resumo: "p95 de latência acima de 500 ms"
+
+      - alert: AtrasoReplicacaoMySQL
+        expr: max({__name__=~"mysql_slave_status_seconds_behind_(master|source)"}) > 30
+        for: 30s
+        labels: { severidade: aviso }
+        annotations:
+          resumo: "Réplica MySQL {{ $value }}s atrasada"
+
+  - name: iot-campus
+    rules:
+      - alert: TemperaturaSalaTelecomAlta
+        expr: iot_leitura{local="sala-telecom", grandeza="temperatura"} > 27
+        for: 10s
+        labels: { severidade: critica }
+        annotations:
+          resumo: "Sala de telecom a {{ $value }} °C (limite 27 °C)"
+
+      - alert: SensoresSemComunicacao
+        expr: time() - iot_ultima_mensagem_timestamp > 60
+        labels: { severidade: aviso }
+        annotations:
+          resumo: "Nenhuma leitura IoT há mais de 1 minuto"

@@ -1,0 +1,93 @@
+# Produção na OCI (OKE): implantação da EaD com auto scaling e Load Balancer flexível.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ead
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ead-web
+  namespace: ead
+spec:
+  replicas: 3
+  strategy:
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }   # atualização sem downtime
+  selector:
+    matchLabels: { app: ead-web }
+  template:
+    metadata:
+      labels: { app: ead-web }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "5000"
+    spec:
+      topologySpreadConstraints:          # espalha as réplicas entre fault domains
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: ead-web }
+      containers:
+        - name: app
+          image: ghcr.io/SEU-USUARIO/ead-ies:latest
+          ports: [{ containerPort: 5000 }]
+          env:
+            - { name: DB_PRIMARY_HOST, value: "10.20.30.20" }   # MySQL HeatWave HA da EaD/site
+            - { name: DB_REPLICA_HOST, value: "10.20.30.30" }   # réplica de leitura (relatórios)
+            - { name: REDIS_HOST,      value: "10.20.31.10" }   # OCI Cache
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: ead-db, key: password } }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits:   { cpu: "1",  memory: 512Mi }
+          readinessProbe:
+            httpGet: { path: /health, port: 5000 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 5000 }
+            periodSeconds: 10
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: ead-web
+  namespace: ead
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: ead-web }
+  minReplicas: 3
+  maxReplicas: 30
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 60 }
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: ead-web
+  namespace: ead
+spec:
+  minAvailable: 2
+  selector:
+    matchLabels: { app: ead-web }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ead-web
+  namespace: ead
+  annotations:
+    oci.oraclecloud.com/load-balancer-type: "lb"
+    service.beta.kubernetes.io/oci-load-balancer-shape: "flexible"
+    service.beta.kubernetes.io/oci-load-balancer-shape-flex-min: "100"
+    service.beta.kubernetes.io/oci-load-balancer-shape-flex-max: "1000"
+spec:
+  type: LoadBalancer
+  selector: { app: ead-web }
+  ports:
+    - { name: http, port: 80, targetPort: 5000 }
